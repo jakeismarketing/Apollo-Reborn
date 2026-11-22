@@ -425,6 +425,11 @@ static NSString *const UDKeyDuoFeedSidebarStyle = @"DuoFeedSidebarStyle";
 // What the feed sidebar lists under Subreddits: ApolloDuoFeedSidebarContent
 // (0 = Favorites, default; 1 = Multireddits; 2 = Both).
 static NSString *const UDKeyDuoFeedSidebarContent = @"DuoFeedSidebarContent";
+// The multireddits picked for the feed sidebar, in sidebar order: an array of
+// {"path", "title", "icon"} dictionaries (path /user/<owner>/m/<name>; icon is
+// the first member subreddit, for the icon lookup). Every signed-in account's
+// picks share the array; the sidebar shows the active account's.
+static NSString *const UDKeyDuoFeedRailMultireddits = @"DuoFeedRailMultireddits";
 // Subreddit quick-switcher (feed title tap, Posts tab long press): YES = the
 // tweak's Modern search sheet (default on Duo), NO = Apollo's Classic inline popup
 // (default elsewhere; it doesn't carry over a Duo unfold).
