@@ -23,10 +23,22 @@ FOUNDATION_EXPORT NSString *const ApolloDuoFeedRailMultisChangedNotification;
 /// Moves a pick to `index` among the active account's picks. Other accounts'
 /// picks keep their order.
 + (void)movePath:(NSString *)path toActiveIndex:(NSUInteger)index;
-/// The active account's multireddit list (RDKMultireddit objects) just
-/// loaded: drops that account's picks it no longer has and refreshes their
-/// titles and icons. Does nothing for an empty list.
-+ (void)reconcileWithMultireddits:(NSArray *)multireddits;
+/// Replaces the active account's picks with `entries` (multireddit entries,
+/// ApolloMultiredditEdit.h's keys), in that order, in the slots its picks
+/// held; other accounts' picks keep their place. How the sidebar saves a new
+/// order, and how it starts picking from the full list it showed without
+/// picks. Entries another account owns are skipped.
++ (void)setActivePicksFromEntries:(NSArray<NSDictionary<NSString *, id> *> *)entries;
+/// The entries the sidebar shows from `entries` (the active account's full
+/// multireddit list): every one while nothing is picked, otherwise the picks
+/// in their saved order. A pick the list doesn't have yet (it hasn't loaded)
+/// is shown from what was saved with it; once the list has loaded, a pick it
+/// lacks is left out until the next reconcile drops it.
++ (NSArray<NSDictionary<NSString *, id> *> *)shownEntriesFromEntries:(NSArray<NSDictionary<NSString *, id> *> *)entries;
+/// `owner`'s multireddit list (RDKMultireddit objects) just loaded: drops
+/// that account's picks it no longer has and refreshes their titles and
+/// icons. Other accounts' picks are untouched. Does nothing for an empty list.
++ (void)reconcileWithMultireddits:(NSArray *)multireddits owner:(NSString *)owner;
 /// The title and icon subreddit to save for an RDKMultireddit.
 + (nullable NSString *)titleForMultireddit:(id)multireddit;
 + (nullable NSString *)iconSubredditForMultireddit:(id)multireddit;
