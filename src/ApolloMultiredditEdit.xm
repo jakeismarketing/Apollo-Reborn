@@ -226,8 +226,10 @@ static UIImage *ApolloMultiEditCustomIcon(RDKMultireddit *multireddit) {
 }
 
 // The custom icon for a multireddit path, for the Duo feed sidebar, which
-// keeps paths rather than models. Same key as ApolloMultiEditIconKey.
-UIImage *ApolloMultiEditCustomIconForPath(NSString *path) {
+// keeps paths rather than models. Same key as ApolloMultiEditIconKey. C
+// linkage: this file builds as Objective-C++ and the sidebar is plain
+// Objective-C.
+extern "C" UIImage *ApolloMultiEditCustomIconForPath(NSString *path) {
     if (path.length == 0) return nil;
     NSString *key = [@"multi" stringByAppendingString:[path stringByReplacingOccurrencesOfString:@"/" withString:@"~"]];
     return [[ApolloSubredditCustomIconCache sharedCache] cachedIconForSubreddit:key];
@@ -752,7 +754,20 @@ static id ApolloMultiEditIssue858InjectedResponse(id responseObject, NSString *m
                 ApolloLog(@"[MultiEdit] captured %lu multireddits for client %p%@",
                           (unsigned long)collection.count, client, active ? @" (active)" : @"");
                 // The Duo feed sidebar's picks follow renames and deletions.
-                if (active) [ApolloDuoFeedRailMultiStore reconcileWithMultireddits:collection];
+                // The owner is this client's own user, not the saved active
+                // account, which can still name the previous account just
+                // after a switch (and would drop all of its picks).
+                if (active) {
+                    id user = nil;
+                    @try { user = [client valueForKey:@"currentUser"]; }
+                    @catch (__unused NSException *exception) { user = nil; }
+                    id owner = nil;
+                    @try { owner = [user valueForKey:@"username"]; }
+                    @catch (__unused NSException *exception) { owner = nil; }
+                    if ([owner isKindOfClass:[NSString class]]) {
+                        [ApolloDuoFeedRailMultiStore reconcileWithMultireddits:collection owner:owner];
+                    }
+                }
                 [NSNotificationCenter.defaultCenter postNotificationName:ApolloMultiredditsCapturedNotification object:nil];
             };
             if ([NSThread isMainThread]) store();
@@ -852,11 +867,13 @@ NSArray<NSDictionary<NSString *, id> *> *ApolloActiveAccountMultiredditEntries(v
 // MARK: - Duo feed sidebar picks
 
 // Show in Sidebar / Remove from Sidebar on a Multireddits row's long-press
-// menu, while the Duo feed sidebar can show (the Feed Sidebar setting's own
-// visibility, plus the setting itself). Only the signed-in account's own
+// menu, while the Duo feed sidebar can show and lists multireddits (the Feed
+// Sidebar setting's own visibility, the setting itself, and Show in Sidebar
+// set to Multireddits or Both). Only the signed-in account's own
 // multireddits: the sidebar shows picks by owner.
 static BOOL ApolloMultiEditSidebarPicksAvailable(void) {
-    return sDuoFeedSidebarEnabled && ApolloDeviceIsDuo() && IsLiquidGlass();
+    return sDuoFeedSidebarEnabled && sDuoFeedSidebarContent != ApolloDuoFeedSidebarContentFavorites
+        && ApolloDeviceIsDuo() && IsLiquidGlass();
 }
 
 // The multireddit whose row Apollo is building a long-press menu for, set
@@ -868,10 +885,26 @@ static NSArray<UIMenuElement *> *ApolloMultiEditSidebarActions(RDKMultireddit *m
     NSString *path = [multireddit path];
     if (path.length == 0) return @[];
     UIImage *image = [UIImage systemImageNamed:@"sidebar.left"];
-    if ([ApolloDuoFeedRailMultiStore containsPath:path]) {
+    // With nothing picked the sidebar shows every multireddit, so each one
+    // offers Remove; removing one then starts picking from the rest, in the
+    // order the sidebar showed them.
+    BOOL nothingPicked = [ApolloDuoFeedRailMultiStore picksForActiveAccount].count == 0;
+    if (nothingPicked || [ApolloDuoFeedRailMultiStore containsPath:path]) {
         return @[[UIAction actionWithTitle:@"Remove from Sidebar" image:image identifier:nil
                                    handler:^(__unused UIAction *action) {
-            [ApolloDuoFeedRailMultiStore removePath:path];
+            if (nothingPicked) {
+                NSMutableArray<NSDictionary<NSString *, id> *> *rest = [NSMutableArray array];
+                NSCharacterSet *slash = [NSCharacterSet characterSetWithCharactersInString:@"/"];
+                NSString *removed = [path stringByTrimmingCharactersInSet:slash];
+                for (NSDictionary<NSString *, id> *entry in ApolloActiveAccountMultiredditEntries()) {
+                    NSString *entryPath = [entry[ApolloMultiredditEntryPath] stringByTrimmingCharactersInSet:slash];
+                    if ([entryPath caseInsensitiveCompare:removed] != NSOrderedSame) [rest addObject:entry];
+                }
+                ApolloLog(@"[MultiEdit] Remove from Sidebar with nothing picked: %lu left", (unsigned long)rest.count);
+                [ApolloDuoFeedRailMultiStore setActivePicksFromEntries:rest];
+            } else {
+                [ApolloDuoFeedRailMultiStore removePath:path];
+            }
         }]];
     }
     return @[[UIAction actionWithTitle:@"Show in Sidebar" image:image identifier:nil
@@ -995,8 +1028,12 @@ static char kApolloMultiEditSidebarMenuKey;
     NSString *username = ApolloActiveAccountUsername();
     if (!path.length || !ApolloDuoRailMultiPathOwnerMatches(path.UTF8String, username.UTF8String)) return %orig;
 
+    // Cleared in @finally: a target left set by a thrown exception would put
+    // this multireddit's item on every later menu in the app.
     sApolloMultiEditMenuTarget = multireddit;
-    UIContextMenuConfiguration *configuration = %orig;
+    UIContextMenuConfiguration *configuration = nil;
+    @try {
+    configuration = %orig;
     if (!configuration) {
         configuration = [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil
                                                                  actionProvider:nil];
@@ -1019,7 +1056,9 @@ static char kApolloMultiEditSidebarMenuKey;
             ApolloLog(@"[MultiEdit] row menu not extendable; no sidebar item");
         }
     }
-    sApolloMultiEditMenuTarget = nil;
+    } @finally {
+        sApolloMultiEditMenuTarget = nil;
+    }
     return configuration;
 }
 
