@@ -1,8 +1,13 @@
 #import "ApolloDuoFeedRailMultiStore.h"
 #import "ApolloAccountCredentials.h"
 #import "ApolloDuoFeedRailMultis.h"
+#import "ApolloMultiredditEdit.h"
 #import "UserDefaultConstants.h"
 #import "ApolloCommon.h"
+#import <UIKit/UIKit.h>
+
+// A multireddit's custom icon (ApolloMultiredditEdit.xm), by path.
+extern UIImage *ApolloMultiEditCustomIconForPath(NSString *path);
 
 NSString *const ApolloDuoFeedRailMultisChangedNotification = @"ApolloDuoFeedRailMultisChanged";
 
@@ -43,8 +48,17 @@ static void ApolloDuoRailMultiSave(NSArray *picks, NSArray *previous) {
     else dispatch_async(dispatch_get_main_queue(), post);
 }
 
+// Reddit's model path and the feed's own can differ in case and in a trailing
+// slash; both name the same multireddit, so paths compare by this key.
+static NSString *ApolloDuoRailMultiPathKey(id path) {
+    if (![path isKindOfClass:NSString.class] || ![path length]) return nil;
+    NSCharacterSet *slash = [NSCharacterSet characterSetWithCharactersInString:@"/"];
+    return [[path stringByTrimmingCharactersInSet:slash] lowercaseString];
+}
+
 static BOOL ApolloDuoRailMultiSamePath(NSString *a, NSString *b) {
-    return a && b && [a caseInsensitiveCompare:b] == NSOrderedSame;
+    NSString *left = ApolloDuoRailMultiPathKey(a);
+    return left && [left isEqualToString:ApolloDuoRailMultiPathKey(b)];
 }
 
 static NSInteger ApolloDuoRailMultiIndexOfPath(NSArray<NSDictionary *> *picks, NSString *path) {
@@ -123,8 +137,68 @@ static NSString *ApolloDuoRailMultiString(id object, SEL selector) {
     ApolloDuoRailMultiSave(picks, previous);
 }
 
-+ (void)reconcileWithMultireddits:(NSArray *)multireddits {
++ (void)setActivePicksFromEntries:(NSArray<NSDictionary<NSString *, id> *> *)entries {
     NSString *username = ApolloActiveAccountUsername();
+    if (!username.length) return;
+    NSMutableArray<NSDictionary *> *active = [NSMutableArray array];
+    for (NSDictionary<NSString *, id> *entry in entries) {
+        id path = entry[ApolloMultiredditEntryPath];
+        if (![path isKindOfClass:NSString.class] || !ApolloDuoRailMultiPathOwnerMatches([path UTF8String], username.UTF8String)) continue;
+        if (ApolloDuoRailMultiIndexOfPath(active, path) != NSNotFound) continue;
+        NSMutableDictionary *pick = [NSMutableDictionary dictionaryWithObject:path forKey:kPickPath];
+        id title = entry[ApolloMultiredditEntryTitle];
+        pick[kPickTitle] = [title isKindOfClass:NSString.class] && [title length] ? title : [path lastPathComponent];
+        id icon = entry[ApolloMultiredditEntrySubreddit];
+        if ([icon isKindOfClass:NSString.class] && [icon length]) pick[kPickIcon] = icon;
+        [active addObject:pick];
+    }
+    NSArray *previous = ApolloDuoRailMultiStored();
+    // The new picks take the slots the active account's picks held, in order;
+    // any left over go at the end, and slots left unused are dropped.
+    NSMutableArray *picks = [NSMutableArray array];
+    NSUInteger next = 0;
+    for (NSDictionary *pick in previous) {
+        if (!ApolloDuoRailMultiOwnedBy(pick, username)) {
+            [picks addObject:pick];
+        } else if (next < active.count) {
+            [picks addObject:active[next++]];
+        }
+    }
+    while (next < active.count) [picks addObject:active[next++]];
+    ApolloLog(@"[DuoFeedRail] active picks set: %lu", (unsigned long)active.count);
+    ApolloDuoRailMultiSave(picks, previous);
+}
+
++ (NSArray<NSDictionary<NSString *, id> *> *)shownEntriesFromEntries:(NSArray<NSDictionary<NSString *, id> *> *)entries {
+    NSArray<NSDictionary<NSString *, NSString *> *> *picks = [self picksForActiveAccount];
+    if (!picks.count) return entries ?: @[];
+    NSMutableDictionary<NSString *, NSDictionary *> *byPath = [NSMutableDictionary dictionary];
+    for (NSDictionary<NSString *, id> *entry in entries) {
+        NSString *key = ApolloDuoRailMultiPathKey(entry[ApolloMultiredditEntryPath]);
+        if (key && !byPath[key]) byPath[key] = entry;
+    }
+    NSMutableArray<NSDictionary<NSString *, id> *> *shown = [NSMutableArray array];
+    for (NSDictionary<NSString *, NSString *> *pick in picks) {
+        NSDictionary *entry = byPath[ApolloDuoRailMultiPathKey(pick[kPickPath])];
+        if (entry) {
+            [shown addObject:entry];
+        } else if (!entries.count) {
+            // The account's list hasn't loaded yet: what was saved with the
+            // pick stands in, under its custom icon when it has one.
+            NSMutableDictionary *saved = [NSMutableDictionary dictionaryWithObject:pick[kPickPath]
+                                                                            forKey:ApolloMultiredditEntryPath];
+            saved[ApolloMultiredditEntryTitle] = pick[kPickTitle] ?: [pick[kPickPath] lastPathComponent];
+            if (pick[kPickIcon]) saved[ApolloMultiredditEntrySubreddit] = pick[kPickIcon];
+            UIImage *custom = ApolloMultiEditCustomIconForPath(pick[kPickPath]);
+            if (custom) saved[ApolloMultiredditEntryIcon] = custom;
+            [shown addObject:saved];
+        }
+    }
+    return shown;
+}
+
++ (void)reconcileWithMultireddits:(NSArray *)multireddits owner:(NSString *)owner {
+    NSString *username = owner;
     if (!username.length || !multireddits.count) return;
     NSMutableDictionary<NSString *, id> *byPath = [NSMutableDictionary dictionary];
     for (id multireddit in multireddits) {

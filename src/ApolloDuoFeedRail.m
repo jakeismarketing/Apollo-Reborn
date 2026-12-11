@@ -1,4 +1,6 @@
 #import "ApolloDuoFeedRail.h"
+#import "ApolloDuoFeedRailMultiStore.h"
+#import "ApolloDuoFeedRailMultis.h"
 #import "ApolloFeedShortcutsAppearance.h"
 #import "ApolloGalleryImageLoader.h"
 #import "ApolloNativeSubredditIcons.h"
@@ -178,6 +180,9 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
 // The subreddit whose icon it shows, when that isn't `subreddit` (a
 // multireddit shows its first member's, as the Subreddits list does).
 @property(nonatomic, copy) NSString *iconSubreddit;
+// A multireddit's entry (ApolloMultiredditEdit.h's keys), saved as a pick
+// when a drag gives the multireddits a new order.
+@property(nonatomic, copy) NSDictionary<NSString *, id> *multiredditEntry;
 @property(nonatomic, strong) ApolloGalleryImageRequest *iconRequest;
 // The subreddit info lookup has been asked for (once, when first in view).
 @property(nonatomic) BOOL infoRequested;
@@ -283,6 +288,7 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
 - (instancetype)initWithMultireddit:(NSDictionary<NSString *, id> *)entry iconURL:(NSURL *)iconURL {
     NSString *title = entry[ApolloMultiredditEntryTitle];
     if (!(self = [self initWithSubreddit:title iconURL:nil])) return nil;
+    self.multiredditEntry = entry;
     self.subreddit = entry[ApolloMultiredditEntryPath];
     self.iconSubreddit = entry[ApolloMultiredditEntrySubreddit];
     self.accessibilityLabel = [title stringByAppendingString:@", multireddit"];
@@ -411,7 +417,7 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
 }
 @end
 
-@interface ApolloDuoFeedRail () <UIScrollViewDelegate>
+@interface ApolloDuoFeedRail () <UIScrollViewDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic, strong) UIVisualEffectView *panel;
 @property(nonatomic, strong) NSArray<ApolloDuoFeedRailButton *> *feedButtons;
 @property(nonatomic, strong) NSArray<ApolloDuoFeedRailButton *> *favoriteButtons;
@@ -429,6 +435,29 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
 // index in favoriteButtons where the second group starts (NSNotFound alone).
 @property(nonatomic, strong) UIView *groupSeparator;
 @property(nonatomic) NSUInteger groupBreak;
+// The multireddits among favoriteButtons: one run of rows starting at
+// multiStart (NSNotFound with none), in the order they show.
+@property(nonatomic, copy) NSArray<ApolloDuoFeedRailButton *> *multiButtons;
+@property(nonatomic) NSUInteger multiStart;
+// The first multireddit row's top in the scroll area's content, from the
+// last layout, and the height every row has.
+@property(nonatomic) CGFloat multiTop;
+@property(nonatomic) CGFloat rowHeight;
+// Drag to reorder: the multireddit a held press lifted, the multireddits in
+// the order the drag shows, the lifted one's slot and where it started, the
+// finger in the scroll area's content coordinates and its offset from the
+// lifted button's center.
+@property(nonatomic, weak) ApolloDuoFeedRailButton *draggedButton;
+@property(nonatomic, strong) UILongPressGestureRecognizer *dragPress;
+@property(nonatomic, strong) CADisplayLink *dragScroll;
+@property(nonatomic, copy) NSArray<ApolloDuoFeedRailButton *> *dragOrder;
+@property(nonatomic) NSInteger dragSlot;
+@property(nonatomic) NSInteger dragStartSlot;
+@property(nonatomic) CGFloat dragFingerY;
+@property(nonatomic) CGFloat dragGrabOffset;
+@property(nonatomic, strong) UISelectionFeedbackGenerator *dragFeedback;
+// The entries changed mid-drag; the rail rebuilds once the drag ends.
+@property(nonatomic) BOOL reloadAfterDrag;
 @end
 
 @implementation ApolloDuoFeedRail
@@ -451,6 +480,15 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
     self.favorites.alwaysBounceVertical = NO;
     self.favorites.contentInset = UIEdgeInsetsMake(0, 0, kRailFavoritesBottomInset, 0);
     [self.panel.contentView addSubview:self.favorites];
+    // A held press on a multireddit lifts it to drag into a new order. A
+    // quick tap still opens it and a swipe still scrolls: the press only
+    // begins after the hold, and cancels the button's own tap when it does.
+    self.multiStart = NSNotFound;
+    self.dragPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(dragMultireddit:)];
+    self.dragPress.minimumPressDuration = 0.35;
+    self.dragPress.cancelsTouchesInView = YES;
+    self.dragPress.delegate = self;
+    [self.favorites addGestureRecognizer:self.dragPress];
     self.separator = [UIView new];
     self.separator.userInteractionEnabled = NO;
     [self.panel.contentView addSubview:self.separator];
@@ -470,8 +508,15 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
     [self.panel.contentView addSubview:self.subredditsButton];
     self.accessibilityLabel = @"Feeds";
     for (NSString *name in @[ApolloFavoriteSubredditsUpdatedNotification, ApolloFeedShortcutsChangedNotification,
-                             ApolloMultiredditsCapturedNotification, ApolloSubredditListIconsChangedNotification]) {
+                             ApolloMultiredditsCapturedNotification, ApolloSubredditListIconsChangedNotification,
+                             ApolloDuoFeedRailMultisChangedNotification]) {
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reloadShortcuts) name:name object:nil];
+    }
+    // Another account's picks show after a switch, even with the Posts feed
+    // left on screen.
+    for (NSString *name in @[@"com.christianselig.RedditCurrentAccountChanged",
+                             @"com.christianselig.RedditAccountChanged"]) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(accountChanged) name:name object:nil];
     }
     // Apollo saves a star from the subreddit list (or a confirmed unfavorite)
     // without posting anything, so the column watches the saved list itself.
@@ -497,9 +542,26 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
     dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf reloadShortcuts]; });
 }
 
+// The signed-in username can settle a moment after the switch is announced,
+// so the picks are read again shortly after too.
+- (void)accountChanged {
+    __weak ApolloDuoFeedRail *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf reloadShortcuts];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf reloadShortcuts];
+        });
+    });
+}
+
 - (void)reloadShortcuts {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self reloadShortcuts]; });
+        return;
+    }
+    // Never rebuild the buttons out from under a finger.
+    if (self.draggedButton) {
+        self.reloadAfterDrag = YES;
         return;
     }
     // The feed shortcuts Settings > Feed Shortcuts shows, in its icon style.
@@ -517,7 +579,10 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
     BOOL showsFavorites = self.content != ApolloDuoFeedSidebarContentMultireddits;
     BOOL showsMultireddits = self.content != ApolloDuoFeedSidebarContentFavorites;
     if (!showsFavorites) [names removeAllObjects];
-    NSArray<NSDictionary<NSString *, id> *> *multireddits = showsMultireddits ? ApolloActiveAccountMultiredditEntries() : @[];
+    // The multireddits picked with Show in Sidebar, in their saved order, or
+    // every one while nothing is picked.
+    NSArray<NSDictionary<NSString *, id> *> *multireddits = showsMultireddits
+        ? [ApolloDuoFeedRailMultiStore shownEntriesFromEntries:ApolloActiveAccountMultiredditEntries()] : @[];
     // Both: in the order Subreddit List Sections gives them.
     NSArray<NSString *> *order = ApolloSubredditSectionsResolvedOrder();
     BOOL multiredditsFirst = [order indexOfObject:ApolloSubredditSectionTokenMultireddits]
@@ -599,13 +664,23 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
         [buttons insertObjects:multiredditButtons atIndexes:[NSIndexSet indexSetWithIndexesInRange:
             NSMakeRange(multiredditsFirst ? 0 : buttons.count, multiredditButtons.count)]];
         self.groupSeparator.hidden = !bothGroups;
-        for (NSUInteger index = 0; index < buttons.count; index++) {
-            buttons[index].showsDivider = index + 1 < buttons.count && index + 1 != self.groupBreak;
-        }
+        self.multiStart = !multiredditButtons.count ? NSNotFound : multiredditsFirst ? 0 : buttons.count - multiredditButtons.count;
+        self.multiButtons = multiredditButtons;
         self.favoriteButtons = buttons;
+        [self refreshRowDividers];
+        [self refreshMultiAccessibilityActions];
     }
     [self refreshColors];
     [self setNeedsLayout];
+}
+
+// A hairline under each name-only row, except the last and the one before
+// the second group.
+- (void)refreshRowDividers {
+    NSArray<ApolloDuoFeedRailButton *> *buttons = self.favoriteButtons;
+    for (NSUInteger index = 0; index < buttons.count; index++) {
+        buttons[index].showsDivider = index + 1 < buttons.count && index + 1 != self.groupBreak;
+    }
 }
 
 - (void)setContent:(NSInteger)content {
@@ -693,14 +768,27 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
     if (fabs(self.favorites.contentInset.bottom - bottomInset) > 0.5) {
         self.favorites.contentInset = UIEdgeInsetsMake(0, 0, bottomInset, 0);
     }
+    // While a multireddit is dragged its run shows in the drag's order, and
+    // the lifted one follows the finger instead of its row.
+    NSMutableArray<ApolloDuoFeedRailButton *> *rows = [self.favoriteButtons mutableCopy] ?: [NSMutableArray array];
+    if (self.dragOrder && self.multiStart != NSNotFound && self.multiStart + self.dragOrder.count <= rows.count) {
+        [rows replaceObjectsInRange:NSMakeRange(self.multiStart, self.dragOrder.count) withObjectsFromArray:self.dragOrder];
+    }
+    CGFloat rowHeight = self.showsIcons ? kRailFavoriteHeight : kRailNameOnlyHeight;
+    self.rowHeight = rowHeight;
     CGFloat favoriteY = 0;
-    for (NSUInteger index = 0; index < self.favoriteButtons.count; index++) {
+    for (NSUInteger index = 0; index < rows.count; index++) {
         if (index == self.groupBreak) {
             self.groupSeparator.frame = CGRectMake(16, favoriteY + 5, columnWidth - 32, hairline * 2);
             favoriteY += 12;
         }
-        CGFloat rowHeight = self.showsIcons ? kRailFavoriteHeight : kRailNameOnlyHeight;
-        self.favoriteButtons[index].frame = CGRectMake(0, favoriteY, columnWidth, rowHeight);
+        if (index == self.multiStart) self.multiTop = favoriteY;
+        ApolloDuoFeedRailButton *button = rows[index];
+        if (button != self.draggedButton) {
+            button.frame = CGRectMake(0, favoriteY, columnWidth, rowHeight);
+        } else {
+            button.bounds = CGRectMake(0, 0, columnWidth, rowHeight);
+        }
         favoriteY += rowHeight;
     }
     self.favorites.contentSize = CGSizeMake(columnWidth, favoriteY);
@@ -744,6 +832,9 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
+    // Off screen mid-drag (rotation, fold): drop the drag, which also stops
+    // its display link.
+    if (!self.window && self.draggedButton) [self finishDrag:NO];
     [self setNeedsLayout];
 }
 
@@ -813,6 +904,216 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
 - (void)setAlpha:(CGFloat)alpha {
     [super setAlpha:alpha];
     if (alpha > 0.01) [self requestVisibleIcons];
+}
+
+#pragma mark - Drag to reorder multireddits
+
+// Saves the multireddits in `order` as the active account's picks. With
+// nothing picked yet the rail showed every one, so this also starts picking
+// from that whole list.
+- (void)saveMultiredditOrder:(NSArray<ApolloDuoFeedRailButton *> *)order {
+    NSMutableArray<NSDictionary<NSString *, id> *> *entries = [NSMutableArray array];
+    for (ApolloDuoFeedRailButton *button in order) {
+        if (button.multiredditEntry) [entries addObject:button.multiredditEntry];
+    }
+    [ApolloDuoFeedRailMultiStore setActivePicksFromEntries:entries];
+}
+
+// Takes `order` as the multireddit run's order without rebuilding: the
+// buttons, the keys the next reload compares against, and the hairlines.
+// The store's change notice then finds nothing new.
+- (void)adoptMultiredditOrder:(NSArray<ApolloDuoFeedRailButton *> *)order {
+    NSUInteger start = self.multiStart;
+    if (start == NSNotFound || order.count != self.multiButtons.count) return;
+    NSRange run = NSMakeRange(start, order.count);
+    if (NSMaxRange(run) > self.favoriteButtons.count || NSMaxRange(run) > self.favoriteKeys.count) return;
+    NSArray<NSString *> *oldKeys = [self.favoriteKeys subarrayWithRange:run];
+    NSMutableArray<NSString *> *keys = [self.favoriteKeys mutableCopy];
+    NSMutableArray<ApolloDuoFeedRailButton *> *buttons = [self.favoriteButtons mutableCopy];
+    for (NSUInteger index = 0; index < order.count; index++) {
+        NSUInteger previous = [self.multiButtons indexOfObject:order[index]];
+        if (previous == NSNotFound) return;
+        keys[start + index] = oldKeys[previous];
+        buttons[start + index] = order[index];
+    }
+    self.favoriteKeys = keys;
+    self.favoriteButtons = buttons;
+    self.multiButtons = order;
+    [self refreshRowDividers];
+    [self refreshMultiAccessibilityActions];
+}
+
+// VoiceOver can't drag; it moves a multireddit one place at a time. Rebuilt
+// whenever the order changes, and each action reads the button's current
+// place when it runs.
+- (void)refreshMultiAccessibilityActions {
+    NSUInteger count = self.multiButtons.count;
+    __weak ApolloDuoFeedRail *weakSelf = self;
+    [self.multiButtons enumerateObjectsUsingBlock:^(ApolloDuoFeedRailButton *button, NSUInteger index, __unused BOOL *stop) {
+        __weak ApolloDuoFeedRailButton *weakButton = button;
+        BOOL (^move)(NSInteger) = ^BOOL(NSInteger step) {
+            ApolloDuoFeedRail *rail = weakSelf;
+            ApolloDuoFeedRailButton *moving = weakButton;
+            NSUInteger current = moving ? [rail.multiButtons indexOfObject:moving] : NSNotFound;
+            if (!rail || current == NSNotFound) return NO;
+            NSInteger target = (NSInteger)current + step;
+            if (target < 0 || target >= (NSInteger)rail.multiButtons.count) return NO;
+            NSMutableArray<ApolloDuoFeedRailButton *> *order = [rail.multiButtons mutableCopy];
+            [order removeObjectAtIndex:current];
+            [order insertObject:moving atIndex:(NSUInteger)target];
+            [rail adoptMultiredditOrder:order];
+            [rail setNeedsLayout];
+            [rail saveMultiredditOrder:order];
+            return YES;
+        };
+        NSMutableArray<UIAccessibilityCustomAction *> *moves = [NSMutableArray array];
+        if (index > 0) {
+            [moves addObject:[[UIAccessibilityCustomAction alloc] initWithName:@"Move Up"
+                actionHandler:^BOOL(__unused UIAccessibilityCustomAction *action) { return move(-1); }]];
+        }
+        if (index + 1 < count) {
+            [moves addObject:[[UIAccessibilityCustomAction alloc] initWithName:@"Move Down"
+                actionHandler:^BOOL(__unused UIAccessibilityCustomAction *action) { return move(1); }]];
+        }
+        button.accessibilityCustomActions = moves;
+    }];
+}
+
+// The multireddit under a point in the scroll area's content, or nil.
+- (ApolloDuoFeedRailButton *)multiButtonAtPoint:(CGPoint)point {
+    for (ApolloDuoFeedRailButton *button in self.multiButtons) {
+        if (CGRectContainsPoint(button.frame, point)) return button;
+    }
+    return nil;
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
+    if (recognizer != self.dragPress) return YES;
+    return self.multiButtons.count >= 2 && [self multiButtonAtPoint:[recognizer locationInView:self.favorites]];
+}
+
+- (void)dragMultireddit:(UILongPressGestureRecognizer *)press {
+    switch (press.state) {
+        case UIGestureRecognizerStateBegan: [self beginDragAt:[press locationInView:self.favorites]]; break;
+        case UIGestureRecognizerStateChanged:
+            self.dragFingerY = [press locationInView:self.favorites].y;
+            [self updateDrag];
+            break;
+        case UIGestureRecognizerStateEnded: [self finishDrag:YES]; break;
+        case UIGestureRecognizerStateCancelled:
+        case UIGestureRecognizerStateFailed: [self finishDrag:NO]; break;
+        default: break;
+    }
+}
+
+- (void)beginDragAt:(CGPoint)point {
+    ApolloDuoFeedRailButton *button = [self multiButtonAtPoint:point];
+    NSUInteger index = button ? [self.multiButtons indexOfObject:button] : NSNotFound;
+    if (index == NSNotFound) return;
+    self.draggedButton = button;
+    self.dragOrder = self.multiButtons;
+    self.dragSlot = self.dragStartSlot = (NSInteger)index;
+    self.dragFingerY = point.y;
+    self.dragGrabOffset = point.y - button.center.y;
+    // The finger owns the list now; it scrolls only by the drag's auto-scroll.
+    self.favorites.scrollEnabled = NO;
+    [self.favorites bringSubviewToFront:button];
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    self.dragFeedback = [UISelectionFeedbackGenerator new];
+    [self.dragFeedback prepare];
+    button.layer.shadowColor = UIColor.blackColor.CGColor;
+    button.layer.shadowOffset = CGSizeMake(0, 4);
+    button.layer.shadowRadius = 10;
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    [UIView animateWithDuration:reduceMotion ? 0 : 0.15 animations:^{
+        if (!reduceMotion) button.transform = CGAffineTransformMakeScale(1.06, 1.06);
+        button.layer.shadowOpacity = 0.25;
+    }];
+    self.dragScroll = [CADisplayLink displayLinkWithTarget:self selector:@selector(dragScrollTick:)];
+    [self.dragScroll addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    ApolloLog(@"[DuoFeedRail] multireddit drag began at %lu of %lu", (unsigned long)index,
+              (unsigned long)self.multiButtons.count);
+}
+
+// The lifted button follows the finger within the multireddits' span; the
+// others slide to make room where it would land.
+- (void)updateDrag {
+    ApolloDuoFeedRailButton *button = self.draggedButton;
+    if (!button) return;
+    long count = (long)self.multiButtons.count;
+    CGFloat centerY = ApolloDuoRailDragCenterY(self.dragFingerY, self.dragGrabOffset, self.multiTop, self.rowHeight, count);
+    button.center = CGPointMake(button.center.x, centerY);
+    long slot = ApolloDuoRailMultiDropSlot(centerY, self.multiTop, self.rowHeight, count);
+    if (slot < 0 || slot == self.dragSlot) return;
+    self.dragSlot = slot;
+    NSMutableArray<ApolloDuoFeedRailButton *> *order = [self.multiButtons mutableCopy];
+    [order removeObject:button];
+    [order insertObject:button atIndex:(NSUInteger)slot];
+    self.dragOrder = order;
+    [self.dragFeedback selectionChanged];
+    [self.dragFeedback prepare];
+    [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.2 delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    } completion:nil];
+}
+
+// Near the scroll area's top or bottom the list scrolls under the lifted
+// multireddit, so it can travel the whole list. The lifted one's clamped
+// center decides, not the raw finger: past the first or last slot the list
+// stops once that slot is in view instead of scrolling on through the
+// favorites and leaving the lifted one behind.
+- (void)dragScrollTick:(__unused CADisplayLink *)link {
+    UIScrollView *scroll = self.favorites;
+    if (!self.draggedButton) return;
+    CGFloat centerY = ApolloDuoRailDragCenterY(self.dragFingerY, self.dragGrabOffset, self.multiTop,
+                                               self.rowHeight, (long)self.multiButtons.count);
+    CGFloat step = ApolloDuoRailAutoScrollStep(centerY, scroll.bounds.origin.y, scroll.bounds.size.height, 44, 8);
+    if (step == 0) return;
+    UIEdgeInsets inset = scroll.adjustedContentInset;
+    CGFloat minimum = -inset.top;
+    CGFloat maximum = MAX(minimum, scroll.contentSize.height + inset.bottom - scroll.bounds.size.height);
+    CGFloat offset = MAX(minimum, MIN(maximum, scroll.contentOffset.y + step));
+    CGFloat delta = offset - scroll.contentOffset.y;
+    if (fabs(delta) < 0.01) return;
+    scroll.contentOffset = CGPointMake(scroll.contentOffset.x, offset);
+    // The finger stays put on screen while the content moves under it.
+    self.dragFingerY += delta;
+    [self updateDrag];
+}
+
+// Drops the lifted multireddit in its slot and saves the order, or (cancelled)
+// puts everything back.
+- (void)finishDrag:(BOOL)commit {
+    [self.dragScroll invalidate];
+    self.dragScroll = nil;
+    self.favorites.scrollEnabled = YES;
+    ApolloDuoFeedRailButton *button = self.draggedButton;
+    if (!button) return;
+    NSInteger from = self.dragStartSlot, to = self.dragSlot;
+    NSArray<ApolloDuoFeedRailButton *> *order = self.dragOrder;
+    BOOL moved = commit && to != from && to >= 0 && to < (NSInteger)self.multiButtons.count
+        && order.count == self.multiButtons.count;
+    self.dragOrder = nil;
+    self.draggedButton = nil;
+    self.dragFeedback = nil;
+    if (moved) [self adoptMultiredditOrder:order];
+    [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.2 delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        button.transform = CGAffineTransformIdentity;
+        button.layer.shadowOpacity = 0;
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    } completion:nil];
+    ApolloLog(@"[DuoFeedRail] multireddit drag ended moved=%d (%ld -> %ld)", moved, (long)from, (long)to);
+    if (moved) [self saveMultiredditOrder:order];
+    if (self.reloadAfterDrag) {
+        self.reloadAfterDrag = NO;
+        [self reloadShortcuts];
+    }
 }
 
 - (void)tapped:(ApolloDuoFeedRailButton *)button {
