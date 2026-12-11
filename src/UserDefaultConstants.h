@@ -450,6 +450,9 @@ static NSString *const UDKeyDuoPostLinksLoadAutomatically = @"DuoPostLinksLoadAu
 // Apollo's own Settings > General > Safari > Always Use Reader Mode, which
 // Post & Comments' link column also follows and mirrors on the iPhone Duo page.
 static NSString *const UDKeyAlwaysUseReaderMode = @"AlwaysUseReaderMode";
+// The feed sidebar tucked away with its collapse arrow: NO = open (default),
+// YES = collapsed, the feed full width with a reopen arrow in its corner.
+static NSString *const UDKeyDuoFeedSidebarCollapsed = @"DuoFeedSidebarCollapsed";
 // The multireddits picked for the feed sidebar, in sidebar order: an array of
 // {"path", "title", "icon"} dictionaries (path /user/<owner>/m/<name>; icon is
 // the first member subreddit, for the icon lookup). Every signed-in account's
