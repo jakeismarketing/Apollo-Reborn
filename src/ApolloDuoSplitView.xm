@@ -424,6 +424,11 @@ static void ApolloDuoSetThreadDragOffset(UIView *view, CGFloat offset) {
 @property(nonatomic, strong) UIButton *profileBackButton;
 // Landscape: the leading column of feed shortcuts beside feed pages.
 @property(nonatomic, strong) ApolloDuoFeedRail *feedRail;
+// Collapsed with the rail's arrow (saved, UDKeyDuoFeedSidebarCollapsed): the
+// rail hides as for a paired thread, the List button comes back, and this
+// reopen arrow stays where the collapse arrow was.
+@property(nonatomic) BOOL feedRailCollapsed;
+@property(nonatomic, strong) ApolloDuoFeedRailToggleButton *feedRailReopen;
 // Beside the rail: a plain backdrop under UIKit's trailing rail with a divider
 // on its leading edge, so the feed's rows end there instead of running behind
 // the rail. The feed rail draws its own on the leading side.
@@ -474,9 +479,14 @@ static void ApolloDuoSetThreadDragOffset(UIView *view, CGFloat offset) {
 - (BOOL)showsFeedRail;
 - (void)layoutFeedBackdrop:(BOOL)rail;
 - (BOOL)usesPostContent;
+// The rail is collapsed with its arrow (the saved state until it is built).
+- (BOOL)feedRailIsCollapsed;
+// Shows or hides the reopen arrow for where the feed stands now.
+- (void)applyFeedRailReopen;
 - (void)toggleList;
 @end
 static void ApolloDuoColumnScrubFinishNow(ApolloDuoSplitHost *host);
+static void ApolloDuoFeedRailApplyCollapse(ApolloDuoSplitHost *host, BOOL collapsed, BOOL animated);
 
 // Post & Comments (Features > iPhone Duo > Landscape Layout): the feed never
 // pairs a thread beside it. Posts open full width on the feed's own stack
@@ -947,7 +957,11 @@ static void ApolloDuoEnableListCloseDrags(UIView *view, BOOL enabled) {
     NSUInteger generation = ++self.listAnimationGeneration;
     NSTimeInterval duration = animated && !UIAccessibilityIsReduceMotionEnabled() ? 0.25 : 0;
     [UIView animateWithDuration:duration delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{ self.listDismiss.alpha = visible ? 1 : 0; } completion:nil];
+                     animations:^{
+        self.listDismiss.alpha = visible ? 1 : 0;
+        // The drawer would cover the reopen arrow; it steps aside meanwhile.
+        [self applyFeedRailReopen];
+    } completion:nil];
     __weak typeof(self) weakSelf = self;
     ApolloDuoSlideDrawer(self.listContainer, start, visible ? 0 : -[self listTravel],
                          velocity, animated, ^{
@@ -1033,14 +1047,46 @@ static void ApolloDuoEnableListCloseDrags(UIView *view, BOOL enabled) {
     return sDuoFeedSidebarEnabled && [self hasLandscapeRoom];
 }
 // Whether the rail shows: in Feed & Comments a thread paired beside the feed
-// takes its place, and the List button comes back.
+// takes its place, and the List button comes back. Collapsing it does the same.
 - (BOOL)showsFeedRail {
-    return [self usesFeedRail] && (ApolloDuoPostsUsesPostAndComments() || !self.postsColumnsPaired);
+    return [self usesFeedRail] && (ApolloDuoPostsUsesPostAndComments() || !self.postsColumnsPaired)
+        && ![self feedRailIsCollapsed];
 }
 // Post & Comments: the left column, a post's content beside its comments, with or
 // without the sidebar.
 - (BOOL)usesPostContent {
     return ApolloDuoPostsUsesPostAndComments() && [self hasLandscapeRoom];
+}
+// Saved state until the rail is built (the first layout asks before it is),
+// then the host's own copy.
+- (BOOL)feedRailIsCollapsed {
+    return self.feedRail ? self.feedRailCollapsed
+        : [NSUserDefaults.standardUserDefaults boolForKey:UDKeyDuoFeedSidebarCollapsed];
+}
+// The reopen arrow shows wherever the rail would if it weren't collapsed,
+// except while the drawer is open over the feed.
+- (BOOL)showsFeedRailReopen {
+    return self.feedRailCollapsed && self.feedRailReopen && [self usesFeedRail]
+        && (ApolloDuoPostsUsesPostAndComments() || !self.postsColumnsPaired)
+        && !self.listVisible && ApolloDuoFeedRailReservesPage(self.postsNavigation.topViewController);
+}
+- (void)reopenFeedRail { [self setFeedRailCollapsed:NO animated:YES]; }
+- (void)applyFeedRailReopen {
+    if (!self.feedRailReopen) return;
+    BOOL shown = [self showsFeedRailReopen];
+    self.feedRailReopen.alpha = shown ? 1 : 0;
+    self.feedRailReopen.userInteractionEnabled = shown;
+}
+// The rail's collapse arrow, or the reopen arrow: the rail slides away (or
+// back) and the feed takes (or gives back) its width, as when a paired
+// thread takes its place. Remembered across launches.
+- (void)setFeedRailCollapsed:(BOOL)collapsed animated:(BOOL)animated {
+    if (self.feedRailCollapsed == collapsed) return;
+    [NSUserDefaults.standardUserDefaults setBool:collapsed forKey:UDKeyDuoFeedSidebarCollapsed];
+    ApolloLog(@"[DuoFeedRail] %@", collapsed ? @"collapsed" : @"reopened");
+    // The feed changes width as when a thread pairs, so it moves the same
+    // way: the reader's place kept and the columns' geometry replayed.
+    ApolloDuoFeedRailApplyCollapse(self, collapsed, animated);
 }
 - (void)refreshFeedRailSelection {
     if (!self.feedRail) return;
@@ -1067,6 +1113,9 @@ static void ApolloDuoEnableListCloseDrags(UIView *view, BOOL enabled) {
     self.feedRail.transform = shown ? CGAffineTransformIdentity
         : CGAffineTransformMakeTranslation(-ApolloDuoFeedRail.reservedWidth / 2, 0);
     self.feedRail.userInteractionEnabled = shown;
+    // Every path that shows or hides the rail (layout, push and Back, a
+    // paired thread) brings the reopen arrow along, inside its animation.
+    [self applyFeedRailReopen];
 }
 - (void)layoutTrailingBackdrop:(BOOL)rail {
     CGRect bounds = self.view.bounds;
@@ -1091,8 +1140,15 @@ static void ApolloDuoEnableListCloseDrags(UIView *view, BOOL enabled) {
     self.feedRail.selectFeed = ^(NSInteger feed) { ApolloDuoFeedRailSelect(weakRailHost, feed); };
     self.feedRail.selectSubreddit = ^(NSString *subreddit) { ApolloDuoFeedRailOpenSubreddit(weakRailHost, subreddit); };
     self.feedRail.toggleSubreddits = ^{ [weakRailHost toggleList]; };
+    self.feedRail.collapse = ^{ [weakRailHost setFeedRailCollapsed:YES animated:YES]; };
     [self.view insertSubview:self.feedRail aboveSubview:self.listContainer];
-    ApolloLog(@"[DuoSplit] feed sidebar built");
+    self.feedRailCollapsed = [NSUserDefaults.standardUserDefaults boolForKey:UDKeyDuoFeedSidebarCollapsed];
+    self.feedRailReopen = [[ApolloDuoFeedRailToggleButton alloc] initPointingRight:YES];
+    self.feedRailReopen.alpha = 0;
+    self.feedRailReopen.userInteractionEnabled = NO;
+    [self.feedRailReopen addTarget:self action:@selector(reopenFeedRail) forControlEvents:UIControlEventTouchUpInside];
+    [self.view insertSubview:self.feedRailReopen aboveSubview:self.feedRail];
+    ApolloLog(@"[DuoSplit] feed sidebar built%@", self.feedRailCollapsed ? @" (collapsed)" : @"");
 }
 // Gallery View runs under the tab rail to the screen's edge, so the backdrop
 // behind the rail steps aside while it's on top. A Back swipe from it puts the
@@ -1113,6 +1169,8 @@ static void ApolloDuoEnableListCloseDrags(UIView *view, BOOL enabled) {
             ApolloDuoFeedRailRelease(self);
             [self.feedRail removeFromSuperview];
             self.feedRail = nil;
+            [self.feedRailReopen removeFromSuperview];
+            self.feedRailReopen = nil;
             [self layoutTrailingBackdrop:NO];
             ApolloLog(@"[DuoSplit] feed sidebar removed (turned off)");
         }
@@ -1144,6 +1202,10 @@ static void ApolloDuoEnableListCloseDrags(UIView *view, BOOL enabled) {
     [self.feedRail reloadShortcuts];
     [self refreshFeedRailSelection];
     self.feedRail.subredditsSelected = self.listVisible;
+    // The reopen arrow sits exactly where the rail draws its collapse arrow.
+    self.feedRailReopen.bounds = CGRectMake(0, 0, 44, 44);
+    self.feedRailReopen.center = [ApolloDuoFeedRail toggleCenterInBounds:self.view.bounds
+                                                          bottomSafeArea:self.view.safeAreaInsets.bottom];
     // A push or Back moves the rail with its own transition.
     if (self.feedRailTransitioning || self.postsNavigation.transitionCoordinator) return;
     [self layoutPostContent:[self usesPostContent]];
@@ -1205,6 +1267,8 @@ static void ApolloDuoEnableListCloseDrags(UIView *view, BOOL enabled) {
     if (opening && !self.listVisible) {
         self.listVisible = YES;
         [self prepareListReveal];
+        // The drawer drags in over the reopen arrow's corner.
+        [UIView animateWithDuration:0.15 animations:^{ [self applyFeedRailReopen]; }];
     }
     self.listDragging = YES;
     self.listContainer.hidden = NO;
@@ -1807,7 +1871,7 @@ CGFloat ApolloDuoSplitTransitionContentWidth(UIView *view, CGFloat trailingInset
         BOOL feedColumn = paired && owner.navigationController == state.feed;
         // Feed pages sit beside the leading rail while it's on, unless a thread pairs.
         CGFloat rail = sDuoFeedSidebarEnabled && landscape && !feedColumn && state.host.subredditList
-            && owner.navigationController == state.feed
+            && ![state.host feedRailIsCollapsed] && owner.navigationController == state.feed
             && ApolloDuoFeedRailReservesPage(owner) ? ApolloDuoFeedRail.reservedWidth : 0;
         return MAX(0, width - rail - (!feedColumn && landscape ? trailingInset : 0));
     }
@@ -2916,8 +2980,16 @@ static void ApolloDuoFeedRailRelease(ApolloDuoSplitHost *host) {
 // with animations off (the columns replay their own geometry), so they move
 // from where they were over the columns' duration.
 static void ApolloDuoFeedRailAnimateChange(ApolloDuoSplitHost *host, BOOL railWasShown, BOOL backdropWasHidden,
-                                           NSTimeInterval duration) {
+                                           BOOL reopenWasShown, NSTimeInterval duration) {
     if (!host.feedRail) return;
+    // Collapsed, the reopen arrow comes and goes in the rail's place.
+    UIView *reopen = host.feedRailReopen;
+    BOOL reopenShown = reopen.alpha > 0.5;
+    if (reopen && reopenShown != reopenWasShown) {
+        [UIView performWithoutAnimation:^{ reopen.alpha = reopenWasShown ? 1 : 0; }];
+        [UIView animateWithDuration:duration delay:0 options:UIViewAnimationOptionCurveEaseInOut
+                         animations:^{ reopen.alpha = reopenShown ? 1 : 0; } completion:nil];
+    }
     BOOL shown = host.feedRail.alpha > 0.5;
     if (shown != railWasShown) {
         [UIView performWithoutAnimation:^{ [host setFeedRailShown:railWasShown]; }];
@@ -2965,6 +3037,10 @@ static void ApolloDuoFeedTransitionTick(ApolloDuoSplitHost *host) {
         CGFloat shown = MAX(0, MIN(1, ApolloDuoPresentedOffset(thread.view, container) / travel));
         host.feedRail.alpha = shown;
         host.feedRail.transform = CGAffineTransformMakeTranslation(-(1 - shown) * ApolloDuoFeedRail.reservedWidth / 2, 0);
+    } else if (thread.isViewLoaded && host.feedRailReopen && [host feedRailIsCollapsed] && [host usesFeedRail]
+               && (ApolloDuoPostsUsesPostAndComments() || !host.postsColumnsPaired) && !host.listVisible) {
+        // Collapsed, the reopen arrow follows the full-width page instead.
+        host.feedRailReopen.alpha = MAX(0, MIN(1, ApolloDuoPresentedOffset(thread.view, container) / travel));
     }
 }
 
@@ -3106,6 +3182,8 @@ static void ApolloDuoFeedRailFollowNavigation(ApolloDuoSplitHost *host) {
     UIViewController *thread = railMoves ? (ApolloDuoFeedRailReservesPage(to) ? from : to) : nil;
     ApolloDuoFeedTransitionStartTracking(host, thread);
     if (shown && thread) host.feedRail.userInteractionEnabled = NO;
+    // Nor is the reopen arrow tapped mid-transition; the completion settles it.
+    if (thread) host.feedRailReopen.userInteractionEnabled = NO;
     __weak ApolloDuoSplitHost *weakHost = host;
     __weak UIViewController *weakFrom = from;
     [coordinator animateAlongsideTransition:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
@@ -4908,6 +4986,68 @@ static void ApolloDuoPostsApplyDetailStack(ApolloDuoSplitState *state, NSArray<U
     }];
 }
 
+// The rail's collapse or reopen arrow. The feed gains or gives back the
+// rail's width, the same rewrap a thread pairing makes, so it moves the same
+// way: geometry captured before, the new layout applied with animation off,
+// Texture's rows committed and the reader's place restored, then the
+// captured geometry replayed, with the rail and reopen arrow moving beside it.
+static void ApolloDuoFeedRailApplyCollapse(ApolloDuoSplitHost *host, BOOL collapsed, BOOL animated) {
+    UIView *surface = host.view;
+    UINavigationController *feed = host.postsNavigation;
+    // Mid push, Back or column move, the state changes and the transition in
+    // flight lays it out when it ends.
+    BOOL busy = feed.transitionCoordinator || host.feedRailTransitioning || host.columnsSliding || host.columnScrub;
+    BOOL animate = animated && !busy && surface.window && feed.viewIfLoaded.window
+        && !UIAccessibilityIsReduceMotionEnabled();
+    if (busy) {
+        host.feedRailCollapsed = collapsed;
+        [surface setNeedsLayout];
+        return;
+    }
+    [surface layoutIfNeeded];
+    NSArray<ApolloDuoPostsGeometry *> *geometry = animate
+        ? ApolloDuoPostsCaptureGeometryWithLayers(feed.view, surface, YES) : nil;
+    NSMapTable<CALayer *, id> *text = animate ? ApolloDuoCaptureTextDrawings(@[feed.view]) : nil;
+    ApolloDuoFeedAnchor *anchor = ApolloDuoCaptureFeedAnchor(ApolloDuoSplitFindTable(feed.topViewController.viewIfLoaded));
+    BOOL railWasShown = host.feedRail.alpha > 0.5;
+    BOOL backdropWasHidden = host.trailingBackdrop.hidden;
+    BOOL reopenWasShown = host.feedRailReopen.alpha > 0.5;
+    ApolloDuoPostsStopGeometry(feed.viewIfLoaded);
+    host.feedRailCollapsed = collapsed;
+    [UIView performWithoutAnimation:^{
+        [surface setNeedsLayout];
+        [surface layoutIfNeeded];
+        [feed.view layoutIfNeeded];
+        ApolloNativeFeedSearchFinishColumnMove(feed.topViewController);
+        UITableView *table = ApolloDuoSplitFindTable(feed.topViewController.viewIfLoaded);
+        ApolloDuoMediaPrepareTableForTransition(table);
+        SEL commit = NSSelectorFromString(@"waitUntilAllUpdatesAreCommitted");
+        if ([table respondsToSelector:commit]) ((void (*)(id, SEL))objc_msgSend)(table, commit);
+        [table layoutIfNeeded];
+        if (anchor) {
+            ApolloDuoRestoreFeedAnchor(table, anchor);
+            [table layoutIfNeeded];
+        }
+        UINavigationBar *bar = feed.navigationBar;
+        [bar layoutIfNeeded];
+        ApolloNavigationTitlePresentationSettle(bar);
+        [bar layoutIfNeeded];
+        [surface layoutIfNeeded];
+    }];
+    if (!animate) return;
+    ApolloDuoFeedRailAnimateChange(host, railWasShown, backdropWasHidden, reopenWasShown, 0.32);
+    __block NSArray<ApolloDuoTextFade *> *fades = nil;
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{ ApolloDuoEndTextCrossfade(fades, NO); }];
+    ApolloDuoGeometryTiming timing = {0.32, NO, 0};
+    NSMutableArray<ApolloDuoTextFade *> *pins = [NSMutableArray array];
+    ApolloDuoAnimateGeometry(geometry, feed.view, surface, timing, YES, NO, surface, pins);
+    ApolloDuoFadeInNewBarItems(feed.navigationBar, geometry, timing);
+    [pins addObjectsFromArray:ApolloDuoCrossfadeTextLayout(@[feed.view], text, timing)];
+    fades = pins;
+    [CATransaction commit];
+}
+
 static void ApolloDuoPostsSetDetailPages(ApolloDuoSplitState *state, NSArray<UIViewController *> *pages, BOOL animated) {
     ApolloDuoColumnScrubFinishNow(state.host);
     if (pages.count) ApolloDuoPostsReviewClosedThread(state, ApolloDuoClosedThreadEventThreadOpened, 0.0);
@@ -4953,6 +5093,7 @@ static void ApolloDuoPostsSetDetailPages(ApolloDuoSplitState *state, NSArray<UIV
     }
     // The divider stays hidden until the columns arrive.
     BOOL railWasShown = state.host.feedRail.alpha > 0.5;
+    BOOL reopenWasShown = state.host.feedRailReopen.alpha > 0.5;
     BOOL backdropWasHidden = state.host.trailingBackdrop.hidden;
     __weak ApolloDuoSplitHost *weakHost = state.host;
     NSUInteger slide = ++state.host.columnSlideGeneration;
@@ -4960,7 +5101,7 @@ static void ApolloDuoPostsSetDetailPages(ApolloDuoSplitState *state, NSArray<UIV
     // Containment runs with UIKit animation off, or UIKit's column wrappers move
     // the feed a second time; only the captured geometry animates.
     ApolloDuoPostsApplyDetailStack(state, stack, closedPages, pane, feedAnchor);
-    ApolloDuoFeedRailAnimateChange(state.host, railWasShown, backdropWasHidden, 0.32);
+    ApolloDuoFeedRailAnimateChange(state.host, railWasShown, backdropWasHidden, reopenWasShown, 0.32);
     __block NSArray<ApolloDuoTextFade *> *textFades = nil;
     [CATransaction begin];
     [CATransaction setCompletionBlock:^{
@@ -5063,8 +5204,20 @@ BOOL ApolloDuoSplitIsColumnDragging(void) {
 static NSString *const kApolloDuoRailScrubFade = @"ApolloDuoRailScrubFade";
 static NSString *const kApolloDuoRailScrubSlide = @"ApolloDuoRailScrubSlide";
 static NSArray<CALayer *> *ApolloDuoFeedRailScrubChange(ApolloDuoSplitHost *host, BOOL railWasShown,
-                                                        BOOL backdropWasHidden, ApolloDuoGeometryTiming timing) {
+                                                        BOOL backdropWasHidden, BOOL reopenWasShown,
+                                                        ApolloDuoGeometryTiming timing) {
     NSMutableArray<CALayer *> *layers = [NSMutableArray array];
+    // Collapsed, the reopen arrow fades with the finger in the rail's place.
+    UIView *reopen = host.feedRailReopen;
+    BOOL reopenShown = reopen.alpha > 0.5;
+    if (reopen && reopenShown != reopenWasShown) {
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = @(reopenWasShown ? 1.0 : 0.0);
+        fade.toValue = @(reopenShown ? 1.0 : 0.0);
+        ApolloDuoGeometryTime(fade, timing);
+        [reopen.layer addAnimation:fade forKey:kApolloDuoRailScrubFade];
+        [layers addObject:reopen.layer];
+    }
     BOOL shown = host.feedRail.alpha > 0.5;
     if (host.feedRail && shown != railWasShown) {
         // setFeedRailShown: hides the rail half its width to the left.
@@ -5303,6 +5456,7 @@ static ApolloDuoColumnScrub *ApolloDuoColumnScrubBegin(ApolloDuoSplitState *stat
     ApolloDuoFeedAnchor *anchor = ApolloDuoCaptureFeedAnchor(
         ApolloDuoSplitFindTable(state.feed.topViewController.viewIfLoaded));
     BOOL railWasShown = host.feedRail.alpha > 0.5;
+    BOOL reopenWasShown = host.feedRailReopen.alpha > 0.5;
     BOOL backdropWasHidden = host.trailingBackdrop.hidden;
     if (opening) {
         ApolloDuoPostsApplyDetailStack(state, [@[backstop] arrayByAddingObjectsFromArray:pages], nil, CGRectNull, anchor);
@@ -5314,7 +5468,7 @@ static ApolloDuoColumnScrub *ApolloDuoColumnScrubBegin(ApolloDuoSplitState *stat
     if (travel < 1) {
         // Nothing to slide across; the columns stay as the drag left them.
         if (!opening) ApolloDuoUnparkThread(state, YES, pages, pane);
-        ApolloDuoFeedRailAnimateChange(host, railWasShown, backdropWasHidden, 0.32);
+        ApolloDuoFeedRailAnimateChange(host, railWasShown, backdropWasHidden, reopenWasShown, 0.32);
         ApolloDuoSplitScheduleUpdate();
         return nil;
     }
@@ -5352,7 +5506,7 @@ static ApolloDuoColumnScrub *ApolloDuoColumnScrubBegin(ApolloDuoSplitState *stat
     ApolloDuoFadeInNewBarItems(state.feed.navigationBar, geometry, timing);
     [pins addObjectsFromArray:ApolloDuoCrossfadeTextLayout(@[feedView], text, timing)];
     scrub.textFades = pins;
-    scrub.railLayers = ApolloDuoFeedRailScrubChange(host, railWasShown, backdropWasHidden, timing);
+    scrub.railLayers = ApolloDuoFeedRailScrubChange(host, railWasShown, backdropWasHidden, reopenWasShown, timing);
     __weak ApolloDuoColumnScrub *weakScrub = scrub;
     __weak ApolloDuoSplitHost *weakHost = host;
     ApolloDuoScheduleRetarget(feedView, ^BOOL {
