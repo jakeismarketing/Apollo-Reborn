@@ -425,6 +425,9 @@ static NSString *const UDKeyDuoFeedSidebarStyle = @"DuoFeedSidebarStyle";
 // What the feed sidebar lists under Subreddits: ApolloDuoFeedSidebarContent
 // (0 = Favorites, default; 1 = Multireddits; 2 = Both).
 static NSString *const UDKeyDuoFeedSidebarContent = @"DuoFeedSidebarContent";
+// The feed sidebar tucked away with its collapse arrow: NO = open (default),
+// YES = collapsed, the feed full width with a reopen arrow in its corner.
+static NSString *const UDKeyDuoFeedSidebarCollapsed = @"DuoFeedSidebarCollapsed";
 // The multireddits picked for the feed sidebar, in sidebar order: an array of
 // {"path", "title", "icon"} dictionaries (path /user/<owner>/m/<name>; icon is
 // the first member subreddit, for the icon lookup). Every signed-in account's
