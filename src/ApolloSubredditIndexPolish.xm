@@ -7,6 +7,7 @@
 #import "ApolloCommon.h"
 #import "ApolloFavoriteConfirm.h"
 #import "ApolloFollowingSection.h"
+#import "ApolloDuoFeedRailMultiStore.h"
 #import "ApolloDuoRail.h"
 #import "ApolloDuoSplitView.h"
 #import "ApolloMetaFeedRowRecovery.h"
@@ -2904,6 +2905,14 @@ static BOOL ApolloSubredditIndexListIsEditing(UITableView *tableView) {
     return [list isKindOfClass:UIViewController.class] && [(UIViewController *)list isEditing];
 }
 
+// Whether the rail lists every multireddit the drawer would: the last working
+// fetch captured some and none are picked for the sidebar. With picks the
+// rail lists only those, so the drawer keeps its Multireddits section, where
+// the rest can be picked from (Show in Sidebar on a row's long-press).
+static BOOL ApolloSubredditIndexRailListsAllMultireddits(void) {
+    return ApolloActiveAccountMultiredditCount() > 0 && [ApolloDuoFeedRailMultiStore picksForActiveAccount].count == 0;
+}
+
 // Whether `section` is one the rail lists: Favorites, Multireddits or both,
 // as Show in Sidebar picks. The sections are found by their index glyphs
 // (★ favorites, ○ multireddits; ApolloSubredditIndexGlyphSection) and kept
@@ -2920,7 +2929,7 @@ static BOOL ApolloSubredditIndexSectionIsOnRail(UITableView *tableView, NSIntege
     if (cached.count != 4 || cached[0].integerValue != sections) {
         cached = @[@(sections), @(ApolloSubredditIndexGlyphSection(tableView, @"★")),
                    @(ApolloSubredditIndexGlyphSection(tableView, @"○")),
-                   @(ApolloActiveAccountMultiredditCount() > 0)];
+                   @(ApolloSubredditIndexRailListsAllMultireddits())];
         objc_setAssociatedObject(tableView, &kApolloSubredditRailSectionsKey, cached, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     NSInteger favorites = cached[1].integerValue, multireddits = cached[2].integerValue;
@@ -4304,18 +4313,21 @@ void ApolloSubredditIndexDebugDescribeTables(void) {
                   sModernSubredditDividers,
                   (unsigned long)sApolloSubredditKnownTables.allObjects.count);
     }];
-    // The rail's multireddits arrived or went: the drawer beside it shows its
-    // Multireddits section again, or hides it (ApolloSubredditIndexSectionIsOnRail).
-    [[NSNotificationCenter defaultCenter] addObserverForName:ApolloMultiredditsCapturedNotification
-                                                      object:nil
-                                                       queue:[NSOperationQueue mainQueue]
-                                                  usingBlock:^(__unused NSNotification *notification) {
-        BOOL listed = ApolloActiveAccountMultiredditCount() > 0;
-        for (UITableView *tableView in sApolloSubredditKnownTables.allObjects) {
-            NSArray<NSNumber *> *cached = objc_getAssociatedObject(tableView, &kApolloSubredditRailSectionsKey);
-            if (cached.count == 4 && cached[3].boolValue != listed) [tableView reloadData];
-        }
-    }];
+    // The rail's multireddits arrived or went, or the sidebar picks changed:
+    // the drawer beside it shows its Multireddits section again, or hides it
+    // (ApolloSubredditIndexSectionIsOnRail).
+    for (NSString *name in @[ApolloMultiredditsCapturedNotification, ApolloDuoFeedRailMultisChangedNotification]) {
+        [[NSNotificationCenter defaultCenter] addObserverForName:name
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(__unused NSNotification *notification) {
+            BOOL listed = ApolloSubredditIndexRailListsAllMultireddits();
+            for (UITableView *tableView in sApolloSubredditKnownTables.allObjects) {
+                NSArray<NSNumber *> *cached = objc_getAssociatedObject(tableView, &kApolloSubredditRailSectionsKey);
+                if (cached.count == 4 && cached[3].boolValue != listed) [tableView reloadData];
+            }
+        }];
+    }
     [[NSNotificationCenter defaultCenter] addObserverForName:ApolloHideSubredditListDescriptionsChangedNotification
                                                       object:nil
                                                        queue:[NSOperationQueue mainQueue]
