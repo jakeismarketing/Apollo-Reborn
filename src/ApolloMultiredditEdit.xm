@@ -17,6 +17,7 @@
 #import "ApolloSpelling.h"
 #import "ApolloDuoFeedRailMultiStore.h"
 #import "ApolloDuoFeedRailMultis.h"
+#import "ApolloDuoSplitView.h"
 
 // MARK: - Multireddit Rename & Descriptions
 //
@@ -867,13 +868,12 @@ NSArray<NSDictionary<NSString *, id> *> *ApolloActiveAccountMultiredditEntries(v
 // MARK: - Duo feed sidebar picks
 
 // Show in Sidebar / Remove from Sidebar on a Multireddits row's long-press
-// menu, while the Duo feed sidebar can show and lists multireddits (the Feed
-// Sidebar setting's own visibility, the setting itself, and Show in Sidebar
-// set to Multireddits or Both). Only the signed-in account's own
-// multireddits: the sidebar shows picks by owner.
+// menu, while the Duo feed sidebar can show (the Feed Sidebar setting's own
+// visibility, and the setting itself). It stays while the sidebar lists only
+// Favorites, the default: picking one there turns multireddits on. Only the
+// signed-in account's own multireddits: the sidebar shows picks by owner.
 static BOOL ApolloMultiEditSidebarPicksAvailable(void) {
-    return sDuoFeedSidebarEnabled && sDuoFeedSidebarContent != ApolloDuoFeedSidebarContentFavorites
-        && ApolloDeviceIsDuo() && IsLiquidGlass();
+    return sDuoFeedSidebarEnabled && ApolloDeviceIsDuo() && IsLiquidGlass();
 }
 
 // The multireddit whose row Apollo is building a long-press menu for, set
@@ -885,12 +885,25 @@ static NSArray<UIMenuElement *> *ApolloMultiEditSidebarActions(RDKMultireddit *m
     NSString *path = [multireddit path];
     if (path.length == 0) return @[];
     UIImage *image = [UIImage systemImageNamed:@"sidebar.left"];
+    // Picks this multireddit, and has a sidebar that lists only Favorites list
+    // multireddits too, as Show in Sidebar's Both in settings does.
+    void (^show)(void) = ^{
+        [ApolloDuoFeedRailMultiStore addPath:path
+                                       title:[ApolloDuoFeedRailMultiStore titleForMultireddit:multireddit]
+                               iconSubreddit:[ApolloDuoFeedRailMultiStore iconSubredditForMultireddit:multireddit]];
+        if (sDuoFeedSidebarContent != ApolloDuoFeedSidebarContentFavorites) return;
+        sDuoFeedSidebarContent = ApolloDuoFeedSidebarContentBoth;
+        [NSUserDefaults.standardUserDefaults setInteger:sDuoFeedSidebarContent forKey:UDKeyDuoFeedSidebarContent];
+        ApolloLog(@"[MultiEdit] Show in Sidebar: the sidebar now lists Favorites and Multireddits");
+        ApolloDuoSplitFeedSidebarChanged();
+    };
+    BOOL listsMultireddits = sDuoFeedSidebarContent != ApolloDuoFeedSidebarContentFavorites;
     // With nothing picked the sidebar shows every multireddit, so each one
-    // offers Remove; removing one then starts picking from the rest, in the
-    // order the sidebar showed them.
+    // offers Remove, which starts picking from the rest in the order the
+    // sidebar showed them, and Show Only This, which starts from this one.
     BOOL nothingPicked = [ApolloDuoFeedRailMultiStore picksForActiveAccount].count == 0;
-    if (nothingPicked || [ApolloDuoFeedRailMultiStore containsPath:path]) {
-        return @[[UIAction actionWithTitle:@"Remove from Sidebar" image:image identifier:nil
+    if (listsMultireddits && (nothingPicked || [ApolloDuoFeedRailMultiStore containsPath:path])) {
+        UIAction *remove = [UIAction actionWithTitle:@"Remove from Sidebar" image:image identifier:nil
                                    handler:^(__unused UIAction *action) {
             if (nothingPicked) {
                 NSMutableArray<NSDictionary<NSString *, id> *> *rest = [NSMutableArray array];
@@ -905,14 +918,13 @@ static NSArray<UIMenuElement *> *ApolloMultiEditSidebarActions(RDKMultireddit *m
             } else {
                 [ApolloDuoFeedRailMultiStore removePath:path];
             }
-        }]];
+        }];
+        if (!nothingPicked) return @[remove];
+        return @[[UIAction actionWithTitle:@"Show Only This in Sidebar" image:image identifier:nil
+                                   handler:^(__unused UIAction *action) { show(); }], remove];
     }
     return @[[UIAction actionWithTitle:@"Show in Sidebar" image:image identifier:nil
-                               handler:^(__unused UIAction *action) {
-        [ApolloDuoFeedRailMultiStore addPath:path
-                                       title:[ApolloDuoFeedRailMultiStore titleForMultireddit:multireddit]
-                               iconSubreddit:[ApolloDuoFeedRailMultiStore iconSubredditForMultireddit:multireddit]];
-    }]];
+                               handler:^(__unused UIAction *action) { show(); }]];
 }
 
 // Apollo's menu for the row with the sidebar item appended as its own
