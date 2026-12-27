@@ -898,30 +898,11 @@ static NSArray<UIMenuElement *> *ApolloMultiEditSidebarActions(RDKMultireddit *m
         ApolloDuoSplitFeedSidebarChanged();
     };
     BOOL listsMultireddits = sDuoFeedSidebarContent != ApolloDuoFeedSidebarContentFavorites;
-    // With nothing picked the sidebar shows every multireddit, so each one
-    // offers Remove, which starts picking from the rest in the order the
-    // sidebar showed them, and Show Only This, which starts from this one.
-    BOOL nothingPicked = [ApolloDuoFeedRailMultiStore picksForActiveAccount].count == 0;
-    if (listsMultireddits && (nothingPicked || [ApolloDuoFeedRailMultiStore containsPath:path])) {
-        UIAction *remove = [UIAction actionWithTitle:@"Remove from Sidebar" image:image identifier:nil
+    if (listsMultireddits && [ApolloDuoFeedRailMultiStore containsPath:path]) {
+        return @[[UIAction actionWithTitle:@"Remove from Sidebar" image:image identifier:nil
                                    handler:^(__unused UIAction *action) {
-            if (nothingPicked) {
-                NSMutableArray<NSDictionary<NSString *, id> *> *rest = [NSMutableArray array];
-                NSCharacterSet *slash = [NSCharacterSet characterSetWithCharactersInString:@"/"];
-                NSString *removed = [path stringByTrimmingCharactersInSet:slash];
-                for (NSDictionary<NSString *, id> *entry in ApolloActiveAccountMultiredditEntries()) {
-                    NSString *entryPath = [entry[ApolloMultiredditEntryPath] stringByTrimmingCharactersInSet:slash];
-                    if ([entryPath caseInsensitiveCompare:removed] != NSOrderedSame) [rest addObject:entry];
-                }
-                ApolloLog(@"[MultiEdit] Remove from Sidebar with nothing picked: %lu left", (unsigned long)rest.count);
-                [ApolloDuoFeedRailMultiStore setActivePicksFromEntries:rest];
-            } else {
-                [ApolloDuoFeedRailMultiStore removePath:path];
-            }
-        }];
-        if (!nothingPicked) return @[remove];
-        return @[[UIAction actionWithTitle:@"Show Only This in Sidebar" image:image identifier:nil
-                                   handler:^(__unused UIAction *action) { show(); }], remove];
+            [ApolloDuoFeedRailMultiStore removePath:path];
+        }]];
     }
     return @[[UIAction actionWithTitle:@"Show in Sidebar" image:image identifier:nil
                                handler:^(__unused UIAction *action) { show(); }]];

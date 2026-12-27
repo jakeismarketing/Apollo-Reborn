@@ -26,12 +26,11 @@ FOUNDATION_EXPORT NSString *const ApolloDuoFeedRailMultisChangedNotification;
 /// Replaces the active account's picks with `entries` (multireddit entries,
 /// ApolloMultiredditEdit.h's keys), in that order, in the slots its picks
 /// held; other accounts' picks keep their place. How the sidebar saves a new
-/// order, and how it starts picking from the full list it showed without
-/// picks. Entries another account owns are skipped.
+/// order. Entries another account owns are skipped.
 + (void)setActivePicksFromEntries:(NSArray<NSDictionary<NSString *, id> *> *)entries;
 /// The entries the sidebar shows from `entries` (the active account's full
-/// multireddit list): every one while nothing is picked, otherwise the picks
-/// in their saved order. A pick the list doesn't have yet (it hasn't loaded)
+/// multireddit list): the picks in their saved order, so none until one is
+/// picked. A pick the list doesn't have yet (it hasn't loaded)
 /// is shown from what was saved with it; once the list has loaded, a pick it
 /// lacks is left out until the next reconcile drops it.
 + (NSArray<NSDictionary<NSString *, id> *> *)shownEntriesFromEntries:(NSArray<NSDictionary<NSString *, id> *> *)entries;

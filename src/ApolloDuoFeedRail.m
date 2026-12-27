@@ -658,8 +658,7 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
     BOOL showsFavorites = self.content != ApolloDuoFeedSidebarContentMultireddits;
     BOOL showsMultireddits = self.content != ApolloDuoFeedSidebarContentFavorites;
     if (!showsFavorites) [names removeAllObjects];
-    // The multireddits picked with Show in Sidebar, in their saved order, or
-    // every one while nothing is picked.
+    // The multireddits picked with Show in Sidebar, in their saved order.
     NSArray<NSDictionary<NSString *, id> *> *multireddits = showsMultireddits
         ? [ApolloDuoFeedRailMultiStore shownEntriesFromEntries:ApolloActiveAccountMultiredditEntries()] : @[];
     // Both: in the order Subreddit List Sections gives them.
@@ -992,9 +991,7 @@ static UIImage *ApolloDuoFeedRailGlyph(UIImage *source) {
 
 #pragma mark - Drag to reorder multireddits
 
-// Saves the multireddits in `order` as the active account's picks. With
-// nothing picked yet the rail showed every one, so this also starts picking
-// from that whole list.
+// Saves the multireddits in `order` as the active account's picks.
 - (void)saveMultiredditOrder:(NSArray<ApolloDuoFeedRailButton *> *)order {
     NSMutableArray<NSDictionary<NSString *, id> *> *entries = [NSMutableArray array];
     for (ApolloDuoFeedRailButton *button in order) {

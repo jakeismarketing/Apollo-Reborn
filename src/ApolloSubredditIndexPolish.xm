@@ -7,7 +7,6 @@
 #import "ApolloCommon.h"
 #import "ApolloFavoriteConfirm.h"
 #import "ApolloFollowingSection.h"
-#import "ApolloDuoFeedRailMultiStore.h"
 #import "ApolloDuoRail.h"
 #import "ApolloDuoSplitView.h"
 #import "ApolloMetaFeedRowRecovery.h"
@@ -2908,37 +2907,23 @@ static BOOL ApolloSubredditIndexListIsEditing(UITableView *tableView) {
     return [list isKindOfClass:UIViewController.class] && [(UIViewController *)list isEditing];
 }
 
-// Whether the rail lists every multireddit the drawer would: the last working
-// fetch captured some and none are picked for the sidebar. With picks the
-// rail lists only those, so the drawer keeps its Multireddits section, where
-// the rest can be picked from (Show in Sidebar on a row's long-press).
-static BOOL ApolloSubredditIndexRailListsAllMultireddits(void) {
-    return ApolloActiveAccountMultiredditCount() > 0 && [ApolloDuoFeedRailMultiStore picksForActiveAccount].count == 0;
-}
-
-// Whether `section` is one the rail lists: Favorites, Multireddits or both,
-// as Show in Sidebar picks. The sections are found by their index glyphs
-// (★ favorites, ○ multireddits; ApolloSubredditIndexGlyphSection) and kept
-// until the sections change in number or the list reloads (the reloadData
-// hook drops them). Multireddits count only while the rail has some: it lists
-// the ones the last working fetch captured, but Apollo fills this section from
-// the account, so after a failed fetch (offline, a 429, or at launch before it
-// lands) they stay here. A capture that changes that reloads the list (%ctor).
+// Whether `section` is one the rail lists in full: Favorites, unless Show in
+// Sidebar is set to Multireddits. The rail lists only the multireddits picked
+// for it, so the drawer always keeps its Multireddits section, where they are
+// picked (Show in Sidebar on a row's long-press). The section is found by its
+// index glyph (★; ApolloSubredditIndexGlyphSection) and kept until the
+// sections change in number or the list reloads (the reloadData hook drops it).
 static BOOL ApolloSubredditIndexSectionIsOnRail(UITableView *tableView, NSInteger section) {
+    if (sDuoFeedSidebarContent == ApolloDuoFeedSidebarContentMultireddits) return NO;
     id<UITableViewDataSource> dataSource = tableView.dataSource;
     NSInteger sections = [dataSource respondsToSelector:@selector(numberOfSectionsInTableView:)]
         ? [dataSource numberOfSectionsInTableView:tableView] : 1;
     NSArray<NSNumber *> *cached = objc_getAssociatedObject(tableView, &kApolloSubredditRailSectionsKey);
-    if (cached.count != 4 || cached[0].integerValue != sections) {
-        cached = @[@(sections), @(ApolloSubredditIndexGlyphSection(tableView, @"★")),
-                   @(ApolloSubredditIndexGlyphSection(tableView, @"○")),
-                   @(ApolloSubredditIndexRailListsAllMultireddits())];
+    if (cached.count != 2 || cached[0].integerValue != sections) {
+        cached = @[@(sections), @(ApolloSubredditIndexGlyphSection(tableView, @"★"))];
         objc_setAssociatedObject(tableView, &kApolloSubredditRailSectionsKey, cached, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    NSInteger favorites = cached[1].integerValue, multireddits = cached[2].integerValue;
-    BOOL showsFavorites = sDuoFeedSidebarContent != ApolloDuoFeedSidebarContentMultireddits;
-    BOOL showsMultireddits = sDuoFeedSidebarContent != ApolloDuoFeedSidebarContentFavorites && cached[3].boolValue;
-    return (showsFavorites && section == favorites) || (showsMultireddits && section == multireddits);
+    return section == cached[1].integerValue;
 }
 
 static BOOL ApolloSubredditIndexRowIsOnDuoRail(UITableView *tableView, NSIndexPath *indexPath) {
@@ -4324,21 +4309,6 @@ void ApolloSubredditIndexDebugDescribeTables(void) {
                   sModernSubredditDividers,
                   (unsigned long)sApolloSubredditKnownTables.allObjects.count);
     }];
-    // The rail's multireddits arrived or went, or the sidebar picks changed:
-    // the drawer beside it shows its Multireddits section again, or hides it
-    // (ApolloSubredditIndexSectionIsOnRail).
-    for (NSString *name in @[ApolloMultiredditsCapturedNotification, ApolloDuoFeedRailMultisChangedNotification]) {
-        [[NSNotificationCenter defaultCenter] addObserverForName:name
-                                                          object:nil
-                                                           queue:[NSOperationQueue mainQueue]
-                                                      usingBlock:^(__unused NSNotification *notification) {
-            BOOL listed = ApolloSubredditIndexRailListsAllMultireddits();
-            for (UITableView *tableView in sApolloSubredditKnownTables.allObjects) {
-                NSArray<NSNumber *> *cached = objc_getAssociatedObject(tableView, &kApolloSubredditRailSectionsKey);
-                if (cached.count == 4 && cached[3].boolValue != listed) [tableView reloadData];
-            }
-        }];
-    }
     [[NSNotificationCenter defaultCenter] addObserverForName:ApolloHideSubredditListDescriptionsChangedNotification
                                                       object:nil
                                                        queue:[NSOperationQueue mainQueue]

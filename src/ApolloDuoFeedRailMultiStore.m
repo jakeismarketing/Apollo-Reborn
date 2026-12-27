@@ -171,7 +171,6 @@ static NSString *ApolloDuoRailMultiString(id object, SEL selector) {
 
 + (NSArray<NSDictionary<NSString *, id> *> *)shownEntriesFromEntries:(NSArray<NSDictionary<NSString *, id> *> *)entries {
     NSArray<NSDictionary<NSString *, NSString *> *> *picks = [self picksForActiveAccount];
-    if (!picks.count) return entries ?: @[];
     NSMutableDictionary<NSString *, NSDictionary *> *byPath = [NSMutableDictionary dictionary];
     for (NSDictionary<NSString *, id> *entry in entries) {
         NSString *key = ApolloDuoRailMultiPathKey(entry[ApolloMultiredditEntryPath]);
