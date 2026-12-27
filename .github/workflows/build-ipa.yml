@@ -86,6 +86,12 @@ jobs:
             exit 1
           fi
 
+      - name: Run Duo sidebar tests
+        run: |
+          sh tests/run_duo_feed_rail_store_tests.sh
+          sh tests/run_duo_feed_rail_multis_tests.sh
+          sh tests/run_duo_feed_rail_toggle_tests.sh
+
       - name: Install build dependencies
         run: brew install ldid dpkg make
 
